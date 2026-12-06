@@ -20,7 +20,8 @@ import java.util.*;
 
 public class MainActivity extends Activity {
  private MapView map;
- private Polyline track;
+ private Polyline track, plannedRoute;
+ private TextView routeInfo;
  private Marker marker;
  private TextView status, stats, title;
  private Button record, follow;
@@ -41,7 +42,7 @@ public class MainActivity extends Activity {
   super.onCreate(state);
   getWindow().setStatusBarColor(INK);getWindow().setNavigationBarColor(INK);
   Configuration.getInstance().load(this,getSharedPreferences("map",MODE_PRIVATE));
-  Configuration.getInstance().setUserAgentValue("PallTour/0.1.0 (PallMods Android preview)");
+  Configuration.getInstance().setUserAgentValue("PallTour/0.2.0 (PallMods Android preview)");
   Configuration.getInstance().setOsmdroidBasePath(new File(getCacheDir(),"osm"));
   Configuration.getInstance().setOsmdroidTileCache(new File(getCacheDir(),"osm/tiles"));
   LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(INK);root.setPadding(dp(14),dp(12),dp(14),dp(8));
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
   map=new MapView(this);map.setTileSource(TileSourceFactory.MAPNIK);map.setMultiTouchControls(true);
   map.getController().setZoom(12.0);map.getController().setCenter(new GeoPoint(-6.2,106.85));
   track=new Polyline(map);track.getOutlinePaint().setColor(ACCENT);track.getOutlinePaint().setStrokeWidth(dp(5));map.getOverlays().add(track);
+  plannedRoute=new Polyline(map);plannedRoute.getOutlinePaint().setColor(Color.rgb(67,151,255));plannedRoute.getOutlinePaint().setStrokeWidth(dp(5));map.getOverlays().add(plannedRoute);
   marker=new Marker(map);marker.setAnchor(Marker.ANCHOR_CENTER,Marker.ANCHOR_BOTTOM);marker.setTitle("Posisi terakhir");
   root.addView(map,new LinearLayout.LayoutParams(-1,0,1));
   TextView attribution=label("© OpenStreetMap contributors • openstreetmap.org/copyright",11,Color.LTGRAY);root.addView(attribution);
@@ -57,7 +59,12 @@ public class MainActivity extends Activity {
   LinearLayout row=new LinearLayout(this);record=button("Mulai perjalanan",()->toggle());row.addView(record,new LinearLayout.LayoutParams(0,-2,1));
   follow=button("Ikuti GPS",()->{following=!following;follow.setText(following?"Ikuti GPS":"Peta bebas");drawn=-1;});row.addView(follow,new LinearLayout.LayoutParams(0,-2,1));root.addView(row);
   LinearLayout bottom=new LinearLayout(this);bottom.addView(button("Riwayat",()->history()),new LinearLayout.LayoutParams(0,-2,1));bottom.addView(button("Bagikan",()->share()),new LinearLayout.LayoutParams(0,-2,1));root.addView(bottom);
-  TextView version=label("PallX • 0.1.0 preview • data perjalanan tersimpan di perangkat",11,Color.LTGRAY);root.addView(version);setContentView(root);
+  LinearLayout tools=new LinearLayout(this);
+  tools.addView(button("Rute",()->routeDialog()),new LinearLayout.LayoutParams(0,-2,1));
+  tools.addView(button("Garasi",()->Extras.garage(this)),new LinearLayout.LayoutParams(0,-2,1));
+  tools.addView(button("Planner",()->Extras.planner(this)),new LinearLayout.LayoutParams(0,-2,1));root.addView(tools);
+  routeInfo=label("",12,Color.LTGRAY);root.addView(routeInfo);
+  TextView version=label("PallX • 0.2.0 preview • data perjalanan tersimpan di perangkat",11,Color.LTGRAY);root.addView(version);setContentView(root);
  }
  private void toggle(){
   if(RideService.running){startService(new Intent(this,RideService.class).setAction("STOP"));return;}
@@ -119,7 +126,39 @@ public class MainActivity extends Activity {
   JSONObject r=selected;if(r==null){ArrayList<JSONObject> data=rides();if(!data.isEmpty())r=data.get(0);}
   if(r==null){Toast.makeText(this,"Belum ada perjalanan tersimpan.",Toast.LENGTH_SHORT).show();return;}
   String text=String.format(Locale.US,"PallTour • Aktivitas perjalanan\nJarak: %.2f km\nDurasi: %s\nSatu Jalan, Satu Tujuan.",r.optDouble("meters")/1000,duration(r.optLong("end")-r.optLong("start")));
-  Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text);startActivity(Intent.createChooser(i,"Bagikan aktivitas"));
+  final JSONObject ride=r;
+  new AlertDialog.Builder(this).setTitle("Bagikan aktivitas").setItems(new String[]{"Gambar Story 9:16","Teks","Ekspor GPX"},(d,n)->{
+   if(n==0) Extras.shareImage(this,ride);
+   if(n==1){Intent i=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text);startActivity(Intent.createChooser(i,"Bagikan aktivitas"));}
+   if(n==2) Extras.exportGpx(this,ride);
+  }).show();
+ }
+ private void routeDialog(){
+  if(!RideService.running || RideService.points.length()==0){new AlertDialog.Builder(this).setTitle("Rute").setMessage("Mulai perjalanan dan tunggu GPS. Lalu geser peta ke tujuan, atau masukkan koordinat tujuan.").setPositiveButton("Tutup",null).show();return;}
+  following=false;follow.setText("Peta bebas");
+  JSONObject last=RideService.points.optJSONObject(RideService.points.length()-1);
+  if(last==null)return;
+  GeoPoint center=(GeoPoint)map.getMapCenter();
+  LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(20),dp(6),dp(20),dp(6));
+  EditText lat=new EditText(this),lon=new EditText(this),server=new EditText(this);
+  lat.setSingleLine();lon.setSingleLine();server.setSingleLine();lat.setHint("Lintang tujuan");lon.setHint("Bujur tujuan");server.setHint("HTTPS endpoint Valhalla");
+  lat.setText(String.format(Locale.US,"%.6f",center.getLatitude()));lon.setText(String.format(Locale.US,"%.6f",center.getLongitude()));
+  server.setText(getPreferences(0).getString("routing","https://valhalla1.openstreetmap.de"));
+  form.addView(label("Lintang tujuan",13,Color.LTGRAY));form.addView(lat);form.addView(label("Bujur tujuan",13,Color.LTGRAY));form.addView(lon);form.addView(label("Server routing (demo untuk tes)",13,Color.LTGRAY));form.addView(server);
+  form.addView(label("Koordinat awal dan tujuan dikirim ke server pilihan. Demo hanya untuk pengujian ringan; bukan layanan produksi.",12,Color.LTGRAY));
+  new AlertDialog.Builder(this).setTitle("Rencanakan rute motor").setView(form).setNegativeButton("Batal",null).setNeutralButton("Hapus rute",(d,n)->{plannedRoute.setPoints(new ArrayList<GeoPoint>());routeInfo.setText("");map.invalidate();}).setPositiveButton("Hitung rute",(d,n)->{
+   try{
+    double y=Double.parseDouble(lat.getText().toString()),x=Double.parseDouble(lon.getText().toString());
+    String url=server.getText().toString().trim();
+    if(!Double.isFinite(y)||!Double.isFinite(x)||Math.abs(y)>90||Math.abs(x)>180||!url.startsWith("https://"))throw new IllegalArgumentException();
+    getPreferences(0).edit().putString("routing",url).apply();routeInfo.setText("Menghitung rute...");
+    new Thread(()->{
+     try{Extras.Route r=Extras.route(url,last.optDouble("lat"),last.optDouble("lon"),y,x);
+      runOnUiThread(()->{if(isFinishing()||isDestroyed())return;plannedRoute.setPoints(r.points);map.invalidate();routeInfo.setText(r.summary);new AlertDialog.Builder(this).setTitle("Panduan rute • "+r.summary).setMessage(r.instructions).setPositiveButton("Tutup",null).show();});
+     }catch(Exception e){runOnUiThread(()->routeInfo.setText("Rute gagal. Cek koneksi atau endpoint."));}
+    }).start();
+   }catch(Exception e){Toast.makeText(this,"Koordinat atau server tidak valid.",Toast.LENGTH_SHORT).show();}
+  }).show();
  }
  @Override public void onResume(){super.onResume();map.onResume();handler.post(tick);}
  @Override public void onPause(){handler.removeCallbacks(tick);map.onPause();super.onPause();}
